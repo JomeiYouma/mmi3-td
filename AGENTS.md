@@ -24,14 +24,16 @@ catalogue avec TMDB et alerter les utilisateurs ».
 - `node ace migration:run`, `node ace db:seed`.
 - `npm run typecheck`, `npm run lint`, `npm test`.
 - `npm run worker` : worker `@adonisjs/queue` (`queue:work --all-queues`), écoute
-  les files `default` et `tmdb` (jobs TMDB), déclarées dans `config/queue.ts`.
+  les files `default`, `tmdb` (jobs TMDB) et `mails`, déclarées dans `config/queue.ts`.
+- `npx -y maildev` : SMTP de test sur le port 1025, emails sur http://localhost:1080.
 
 ## Contraintes du TP
 
 - Tout le travail en arrière-plan passe par `@adonisjs/queue` (driver database).
   Interdits : `cron` système, `node-cron`, `setInterval`, traitement lancé
   pendant une requête HTTP.
-- Emails : `@adonisjs/mail`.
+- Emails : `@adonisjs/mail`, envoyés par des jobs de la file `mails`, jamais pendant la
+  requête HTTP ni avec `mail.sendLater()` (gardé en mémoire, perdu au redémarrage).
 - Planifications dans `start/scheduler.ts` uniquement, toujours avec un `id` fixe
   et `.timezone('Europe/Paris')` (le défaut est UTC).
 - Jobs TMDB dans la file `tmdb`. Pas de retry dans `ky` (`retry: 0`) : les
