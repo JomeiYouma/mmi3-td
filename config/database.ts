@@ -26,6 +26,32 @@ const dbConfig = defineConfig({
        */
       useNullAsDefault: true,
 
+      /**
+       * The HTTP server, the queue worker and ace commands all write to the
+       * same SQLite file. WAL mode lets readers and a writer work at the
+       * same time, and busy_timeout makes a writer wait for the lock
+       * instead of failing right away with "database is locked".
+       */
+      pool: {
+        afterCreate: (conn: any, done: (error: Error | null, conn: any) => void) => {
+          try {
+            conn.pragma('journal_mode = WAL')
+            conn.pragma('busy_timeout = 5000')
+            done(null, conn)
+          } catch (error) {
+            done(error as Error, conn)
+          }
+        },
+      },
+
+      /**
+       * Keep the @adonisjs/queue tables out of the generated database/schema.ts:
+       * they are managed by the queue package, not by Lucid models.
+       */
+      schemaGeneration: {
+        excludeTables: ['queue_jobs', 'queue_schedules'],
+      },
+
       migrations: {
         /**
          * Sort migration files naturally by filename.
