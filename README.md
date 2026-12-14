@@ -10,7 +10,8 @@ node ace migration:run
 node ace db:seed
 
 npm run dev      # serveur HTTP sur http://localhost:3333
-npm run worker   # worker de la file, écoute les files default et tmdb
+npm run worker   # worker de la queue, écoute les queues default, tmdb et mails
+npx -y maildev   # faux serveur SMTP : port 1025, emails visibles sur http://localhost:1080 (téléchargé par npx au 1er lancement)
 ```
 
 Synchro à la main :
@@ -275,6 +276,47 @@ Vérif :
 
 ### Étape 8 : Suivre un film à venir
 
+Quoi : un utilisateur connecté peut suivre un film pas encore sorti, pour être averti à la sortie. Il reçoit un email de confirmation, sans que la requête HTTP attende l'envoi.
+
+Comment :
+
+- `@adonisjs/mail` installé avec `node ace configure @adonisjs/mail --transports=smtp`, SMTP vers MailDev en local (`localhost:1025`) ;
+- table `movie_follows` : `user_id`, `movie_id`, `alert_sent_at` (null tant que l'alerte de sortie n'est pas partie, sert à l'étape 9). Index UNIQUE sur `(user_id, movie_id)` : c'est la base qui empêche de suivre 2 fois. Clés étrangères en `ON DELETE CASCADE` : user ou film supprimé → ses suivis partent avec ;
+- 2 routes dans `middleware.auth()` : `POST /movies/:id/follow` et `DELETE /movies/:id/follow` ;
+- la règle « pas encore sorti » est celle du modèle `Movie` (étape 7) : `isUpcoming` sert au service (refus) et à la page (bouton) ;
+- l'email : le contrôleur crée le suivi puis dispatch `SendFollowConfirmation({ followId })` dans la queue `mails`. La requête ne parle jamais au SMTP, elle répond direct.
+
+Fichiers :
+
+- `database/migrations/..._create_movie_follows_table.ts` : la table, l'index unique, les FK cascade ;
+- `app/models/movie_follow.ts` + relations dans `movie.ts` et `user.ts` ;
+- `app/services/movie_follow_service.ts` : `follow()` (refuse si déjà sorti, ne crée pas de doublon, course entre 2 requêtes : l'erreur UNIQUE est attrapée), `unfollow()`, `isFollowing()` ;
+- `app/controllers/movie_follows_controller.ts` : les 2 routes, message flash en français, redirection vers la fiche ;
+- `app/jobs/send_follow_confirmation.ts` : le job d'email, queue `mails`, 5 retries en backoff exponentiel. Relit le suivi : s'il a été supprimé entre-temps, pas d'email ;
+- `app/mails/movie_follow_confirmation.ts` + `resources/views/emails/movie_follow_confirmation_html.edge` : l'email (titre, date de sortie, lien vers le film) ;
+- `inertia/pages/movies/show.tsx` : le bouton « M'avertir à la sortie » / « Ne plus suivre », seulement si le film est à venir. Déconnecté → « Connectez-vous pour être averti » ;
+- `config/mail.ts`, `config/queue.ts` (queue `mails`), `config/database.ts` (`foreign_keys = ON`), `start/routes.ts`, `start/env.ts`, `.env.example` ;
+- `app/utils/dates.ts` : `todayInParis()` sorti du service d'import, le modèle et le service s'importaient l'un l'autre ;
+- `tests/functional/movie_follow.spec.ts` : 6 tests (FK actives, refus si sorti, suivi + 1 job, doublon refusé par la base, unfollow + cascade, job d'email).
+
+IA :
+
+- un job à nous plutôt que `mail.sendLater()` : `sendLater` = file en mémoire, perdue au redémarrage. Notre job est en base, retry si le SMTP tombe. Gardé.
+- payload = juste `followId`, pas l'email ni le contenu : rien de perso dans `queue_jobs`, et le job relit le suivi. Gardé.
+- `foreign_keys = ON` mis à la main : actif avec better-sqlite3, pas dans le CLI `sqlite3`. Gardé, pour ne pas dépendre du build.
+- écarté : brancher la queue comme « messenger » de `mail` pour garder `sendLater()`. Le job aurait stocké tout l'email (adresse, contenu) dans `queue_jobs`.
+
+Vérif (MailDev, serveur et worker lancés, test dans Chrome avec Playwright) :
+
+- déconnecté : pas de bouton, POST forcé → redirigé vers `/login`, pas de ligne ;
+- connecté (peter) sur un film à venir : clic → réponse en 26 ms, bouton « Ne plus suivre », email reçu dans MailDev ~1 s après (« Vous suivez « Avengers : Doomsday » ») ;
+- POST rejoué → toujours 1 ligne. Insert en double avec `sqlite3` → `UNIQUE constraint failed` ;
+- film déjà sorti : pas de bouton, POST forcé → « … est déjà sorti », pas de ligne ;
+- MailDev coupé : suivre un film → réponse en 61 ms, suivi créé, le job d'email retry. MailDev relancé → email reçu ;
+- « Ne plus suivre » → ligne supprimée, bouton revenu ;
+- user supprimé (dans une transaction annulée ensuite) → ses suivis disparaissent ;
+- `npm test` → 25 tests OK.
+
 ### Étape 9 : Envoyer les alertes le jour de la sortie
 
 ### Étape 10 : La commande `notify:movie-releases`
@@ -295,6 +337,7 @@ Règles ajoutées en cours de route :
 - **Méthode de travail** (commit `bf9275f`) : avant chaque étape l'agent explique les notions Adonis, le code passe par des sous-agents avec un prompt rédigé par l'agent principal, le README passe par moi. Sinon l'agent écrit tout d'un bloc et le README n'est plus le mien.
 - **Planifs : `id` fixe + `timezone('Europe/Paris')`** (préventif, étape 4) : par défaut une planif est en UTC, donc 3h UTC = 4h ou 5h à Paris. Et sans `id` fixe, l'id par défaut est le nom du job : deux planifs du même job (ex. 3h et 15h) s'écrasent.
 - **Pas de retry dans `ky`** (repéré en relisant le code à l'étape 2) : `ky` retentait déjà 2 fois tout seul, en plus des retries de la queue → jusqu'à 3 appels TMDB par tentative.
+- **Emails par des jobs de la queue `mails`, pas `mail.sendLater()`** (étape 8) : `sendLater` garde l'email en mémoire par défaut, perdu si le serveur redémarre. Et `mail.send` dans la requête la ferait planter si le SMTP est en panne.
 - **Jobs TMDB dans la queue `tmdb`** (préventif, étape 1) : par défaut le worker n'écoute que `default`, un job mis ailleurs sans déclarer la queue ne tourne jamais.
 
 ### Skills
@@ -328,6 +371,8 @@ Avec un job par film, chaque film a ses propres tentatives : seul celui qui plan
 ### Étape 9
 
 ## 5. Schéma : parcours d'une alerte de sortie
+
+![Parcours d'une alerte de sortie](docs/parcours_alerte_sortie.png)
 
 ## 6. Ce qui m'a posé problème
 
