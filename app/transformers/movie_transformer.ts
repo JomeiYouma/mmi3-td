@@ -44,6 +44,8 @@ export default class MovieTransformer extends BaseTransformer<Movie> {
       overview: this.resource.overview,
       backdropUrl: this.resource.backdropUrl,
       releaseDate: this.resource.releaseDate?.toISODate() ?? null,
+      // The Movie model's release rule, also enforced by the follow route.
+      isUpcoming: this.resource.isUpcoming,
       voteCount: this.resource.voteCount,
       originalLanguage: this.resource.originalLanguage,
     }

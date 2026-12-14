@@ -11,10 +11,12 @@ export default defineConfig({
 
   /**
    * Named queues. The worker started with --all-queues listens to "default"
-   * and to every queue declared here. TMDB synchronization jobs go to "tmdb".
+   * and to every queue declared here. TMDB synchronization jobs go to "tmdb",
+   * email jobs to "mails".
    */
   queues: {
     tmdb: {},
+    mails: {},
   },
 
   worker: {

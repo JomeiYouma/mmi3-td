@@ -3,8 +3,17 @@ import hash from '@adonisjs/core/services/hash'
 import { compose } from '@adonisjs/core/helpers'
 import { withAuthFinder } from '@adonisjs/auth/mixins/lucid'
 import { Role } from '#enums/roles'
+import { hasMany } from '@adonisjs/lucid/orm'
+import type { HasMany } from '@adonisjs/lucid/types/relations'
+import MovieFollow from '#models/movie_follow'
 
 export default class User extends compose(UserSchema, withAuthFinder(hash)) {
+  /**
+   * The upcoming movies this user asked to be alerted about.
+   */
+  @hasMany(() => MovieFollow)
+  declare movieFollows: HasMany<typeof MovieFollow>
+
   get initials() {
     const [first, last] = this.fullName ? this.fullName.split(' ') : this.email.split('@')
     if (first && last) {

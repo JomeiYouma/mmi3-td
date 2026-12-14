@@ -1,5 +1,6 @@
 import Movie from '#models/movie'
 import MovieTransformer from '#transformers/movie_transformer'
+import movieFollowService from '#services/movie_follow_service'
 import type { HttpContext } from '@adonisjs/core/http'
 
 export default class MoviesController {
@@ -21,11 +22,14 @@ export default class MoviesController {
     })
   }
 
-  async show({ params, inertia }: HttpContext) {
+  async show({ params, inertia, auth }: HttpContext) {
     const movie = await Movie.findOrFail(params.id)
+    // auth.user is set by the silent auth middleware for a logged-in visitor.
+    const isFollowing = auth.user ? await movieFollowService.isFollowing(auth.user, movie) : false
 
     return inertia.render('movies/show', {
       movie: MovieTransformer.transform(movie),
+      isFollowing,
     })
   }
 }

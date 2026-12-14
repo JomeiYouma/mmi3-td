@@ -31,12 +31,18 @@ const dbConfig = defineConfig({
        * same SQLite file. WAL mode lets readers and a writer work at the
        * same time, and busy_timeout makes a writer wait for the lock
        * instead of failing right away with "database is locked".
+       *
+       * SQLite only enforces foreign keys (and their ON DELETE CASCADE) when
+       * foreign_keys is ON, a per-connection setting. better-sqlite3 is built
+       * with it ON by default, but the plain sqlite3 CLI and other builds are
+       * not: set it explicitly so the cascades never depend on the build.
        */
       pool: {
         afterCreate: (conn: any, done: (error: Error | null, conn: any) => void) => {
           try {
             conn.pragma('journal_mode = WAL')
             conn.pragma('busy_timeout = 5000')
+            conn.pragma('foreign_keys = ON')
             done(null, conn)
           } catch (error) {
             done(error as Error, conn)

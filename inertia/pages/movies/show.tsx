@@ -1,10 +1,10 @@
 import { type Data } from '@generated/data'
 import { type InertiaProps } from '~/types'
-import { Link } from '@adonisjs/inertia/react'
+import { Form, Link } from '@adonisjs/inertia/react'
 
-type PageProps = InertiaProps<{ movie: Data.Movie }>
+type PageProps = InertiaProps<{ movie: Data.Movie; isFollowing: boolean }>
 
-export default function MovieShow({ movie }: PageProps) {
+export default function MovieShow({ movie, isFollowing, user }: PageProps) {
   return (
     <article className="movie-detail">
       {movie.backdropUrl && (
@@ -35,6 +35,37 @@ export default function MovieShow({ movie }: PageProps) {
           </ul>
 
           <p className="overview">{movie.overview || 'Aucun synopsis disponible.'}</p>
+
+          {/* Only for a movie not released yet: the server applies the same rule. */}
+          {movie.isUpcoming && (
+            <div className="follow">
+              {movie.releaseDateText && (
+                <p className="follow-date">Sortie en salle le {movie.releaseDateText}</p>
+              )}
+              {!user ? (
+                <p>
+                  <Link route="session.create">Connectez-vous</Link> pour être averti par email à sa
+                  sortie.
+                </p>
+              ) : isFollowing ? (
+                <Form route="movies.unfollow" routeParams={{ id: movie.id }}>
+                  {({ processing }) => (
+                    <button type="submit" className="button-secondary" disabled={processing}>
+                      Ne plus suivre
+                    </button>
+                  )}
+                </Form>
+              ) : (
+                <Form route="movies.follow" routeParams={{ id: movie.id }}>
+                  {({ processing }) => (
+                    <button type="submit" disabled={processing}>
+                      M&apos;avertir à la sortie
+                    </button>
+                  )}
+                </Form>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </article>

@@ -384,6 +384,33 @@ button:hover {
   font-size: 18px;
   color: var(--gray-8);
 }
+.follow {
+  margin-top: 28px;
+  font-size: 14px;
+  color: var(--gray-8);
+}
+.follow-date {
+  margin-bottom: 10px;
+  font-weight: 500;
+}
+.follow form {
+  align-items: flex-start;
+}
+.follow button {
+  width: auto;
+  padding: 10px 20px;
+}
+.follow .button-secondary {
+  background: #fff;
+  color: var(--gray-12);
+  border: 1px solid var(--gray-4);
+}
+.follow .button-secondary:hover {
+  background: var(--gray-2);
+}
+.follow a {
+  text-decoration: underline;
+}
 
 /* Home */
 .featured {

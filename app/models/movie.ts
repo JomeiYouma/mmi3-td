@@ -1,8 +1,10 @@
 import env from '#start/env'
-import { scope } from '@adonisjs/lucid/orm'
+import { hasMany, scope } from '@adonisjs/lucid/orm'
+import type { HasMany } from '@adonisjs/lucid/types/relations'
 import { MovieSchema } from '#database/schema'
 import type { LucidModel, ModelQueryBuilderContract } from '@adonisjs/lucid/types/model'
 import { todayInParis } from '#utils/dates'
+import MovieFollow from '#models/movie_follow'
 
 /**
  * The release rule, defined once for the queries (scopes below) and the
@@ -28,6 +30,12 @@ function whereUpcoming(query: ModelQueryBuilderContract<LucidModel>, today: stri
 }
 
 export default class Movie extends MovieSchema {
+  /**
+   * The users waiting for this movie's release alert.
+   */
+  @hasMany(() => MovieFollow)
+  declare follows: HasMany<typeof MovieFollow>
+
   /**
    * Movies not released yet (see isUpcomingRelease). "today" can be given
    * to pin the clock, e.g. in tests.
