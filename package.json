@@ -37,7 +37,8 @@
     "#start/*": "./start/*.js",
     "#config/*": "./config/*.js",
     "#enums/*": "./app/enums/*.js",
-    "#jobs/*": "./app/jobs/*.js"
+    "#jobs/*": "./app/jobs/*.js",
+    "#utils/*": "./app/utils/*.js"
   },
   "devDependencies": {
     "@adonisjs/assembler": "^8.5.0",

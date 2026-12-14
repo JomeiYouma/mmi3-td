@@ -1,6 +1,7 @@
 import Movie from '#models/movie'
 import tmdb, { type TmdbMovie } from '#services/tmdb_service'
 import { toMovieAttributes } from '#services/tmdb_movie_mapper'
+import upcomingImportService from '#services/upcoming_import_service'
 import { BaseSeeder } from '@adonisjs/lucid/seeders'
 
 const PAGES_TO_FETCH = 5
@@ -23,5 +24,11 @@ export default class extends BaseSeeder {
     const payload = [...movies.values()].map(toMovieAttributes)
 
     await Movie.updateOrCreateMany('tmdbId', payload)
+
+    /**
+     * The popular list holds almost no upcoming movie: import the upcoming
+     * releases in France too, with the same service as the nightly job.
+     */
+    await upcomingImportService.import()
   }
 }
