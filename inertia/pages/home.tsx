@@ -8,11 +8,12 @@ type MovieSummary = Data.Movie.Variants['toSummary']
 type PageProps = InertiaProps<{
   featured: Data.Movie | null
   popular: MovieSummary[]
+  upcoming: MovieSummary[]
   newest: MovieSummary[]
   topRated: MovieSummary[]
 }>
 
-export default function Home({ featured, popular, newest, topRated }: PageProps) {
+export default function Home({ featured, popular, upcoming, newest, topRated }: PageProps) {
   return (
     <>
       {featured && (
@@ -36,6 +37,13 @@ export default function Home({ featured, popular, newest, topRated }: PageProps)
       )}
 
       <MovieRail title="Populaires en ce moment" movies={popular} />
+      {/* The catalogue is not sorted by release date: no "Tout voir" link. */}
+      <MovieRail
+        title="Prochainement au cinéma"
+        movies={upcoming}
+        showAllLink={false}
+        cardDisplay="release"
+      />
       <MovieRail title="Dernières sorties" movies={newest} />
       <MovieRail title="Les mieux notés" movies={topRated} />
     </>
