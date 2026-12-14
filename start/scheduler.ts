@@ -23,6 +23,7 @@
 |
 */
 
+import DispatchReleaseAlerts from '#jobs/dispatch_release_alerts'
 import ImportUpcomingMovies from '#jobs/import_upcoming_movies'
 import SyncAllMovies from '#jobs/sync_all_movies'
 
@@ -38,3 +39,12 @@ await ImportUpcomingMovies.schedule({})
 
 // Full catalogue update, every night at 03:00 Paris time.
 await SyncAllMovies.schedule({}).id('sync-all-movies').cron('0 3 * * *').timezone(TIMEZONE).run()
+
+// Release alerts, every morning at 08:00 Paris time: after the 03:00 sync,
+// so release dates are fresh. Dispatches one email job per alert due today
+// (queue "mails"); `node ace notify:movie-releases` runs the same job.
+await DispatchReleaseAlerts.schedule({})
+  .id('send-release-alerts')
+  .cron('0 8 * * *')
+  .timezone(TIMEZONE)
+  .run()

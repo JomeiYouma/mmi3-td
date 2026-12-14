@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>{{ isLate ? 'Déjà en salle' : "Sortie aujourd'hui" }} : {{ movieTitle }}</title>
+  </head>
+  <body style="font-family: Arial, Helvetica, sans-serif; color: #1a1a1a; line-height: 1.5">
+    <p>Bonjour{{ firstName ? ' ' + firstName : '' }},</p>
+    @if(isLate)
+      <p>
+        <strong>« {{ movieTitle }} »</strong>, que vous suivez, est sorti en salle le
+        <strong>{{ releaseDateText }}</strong>.
+      </p>
+    @else
+      <p>
+        <strong>« {{ movieTitle }} »</strong>, que vous suivez, sort
+        <strong>aujourd'hui</strong>
+        en salle ({{ releaseDateText }}).
+      </p>
+    @end
+
+    <p><a href="{{ movieUrl }}">Voir la fiche du film</a></p>
+
+    <p style="color: #666; font-size: 13px">
+      Vous recevez cet email une seule fois, car vous suivez ce film sur
+      {{ brandName }}.
+    </p>
+
+    <p>L'équipe {{ brandName }}</p>
+  </body>
+</html>
