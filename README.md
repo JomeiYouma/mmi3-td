@@ -13,6 +13,17 @@ npm run dev      # serveur HTTP sur http://localhost:3333
 npm run worker   # worker de la file, écoute les files default et tmdb
 ```
 
+Synchro à la main :
+
+```bash
+node ace movies:sync 42           # film 42 tout de suite, tableau des changements
+node ace movies:sync 42 --queue   # film 42 via la queue (worker)
+node ace movies:sync --all        # tout le catalogue via la queue
+node ace movies:upcoming          # import des prochaines sorties FR, affiche ajoutés / mis à jour
+node ace movies:upcoming --queue  # pareil via la queue
+node ace queue:scheduler:list     # voir les planifs
+```
+
 ## 2. Démarche
 
 ### Étape 0 : Forker le projet
@@ -95,13 +106,172 @@ Vérif :
 
 ### Étape 3 : Les jobs de synchro
 
+Quoi : deux jobs dans la queue `tmdb`. `SyncMovie` update un seul film, `SyncAllMovies` met en queue un `SyncMovie` par film du catalogue. Si TMDB plante sur un film, seul ce film est retenté, avec un délai qui augmente.
+
+Comment : un job = une classe dans `app/jobs/` avec `execute()` et `failed()`. `SyncMovie.dispatch({ movieId })` écrit juste une ligne dans `queue_jobs`, c'est le worker qui l'exécute après. Dans le payload on met l'id local du film, pas le film entier : le job relit le film en base au moment où il tourne.
+
+Fichiers :
+
+- `app/jobs/sync_movie.ts` : `SyncMovie`, payload `{ movieId }`. Film supprimé de la base → on s'arrête sans erreur. 404 TMDB → warning dans les logs, pas de retry. Autre erreur → on la relance, la queue retry. `failed()` log l'échec définitif ;
+- `app/jobs/sync_all_movies.ts` : `SyncAllMovies`, récupère juste les ids des films et fait un `SyncMovie.dispatchMany(...)`, un seul insert pour les 99 jobs. N'appelle jamais TMDB ;
+- `app/services/tmdb_service.ts` : `retry: 0` sur le client `ky`.
+
+`SyncAllMovies` a 2 retries : si le dispatch plante, on relance le fan-out.
+
+Retry : 5 retries max, backoff exponentiel 10 s, 20 s, 40 s, 80 s, 160 s (± 25 % au hasard pour que les films ne retapent pas TMDB à la même seconde). Ça fait environ 5 min avant d'abandonner, ça suffit pour une synchro de nuit (planifiée à l'étape 4).
+
+Le 404 : le job attrape `TmdbMovieNotFoundException` (étape 2), log un warning et se termine sans erreur, donc la queue ne retente pas.
+
+IA :
+
+- couper les retries de `ky` (2 par défaut) : sinon chaque tentative de la queue fait jusqu'à 3 appels à TMDB. Gardé, c'est la queue qui gère les retries.
+- `dispatchMany` pour mettre les 99 jobs en un seul insert au lieu de 99 requêtes. Gardé.
+- dans `failed()`, logger aussi l'erreur d'origine : après le dernier retry la queue l'emballe dans une erreur générique « max attempts reached ». Gardé.
+- rien refusé sur cette étape.
+
+Vérif (worker lancé en `LOG_LEVEL=debug`, jobs dispatchés via une commande ace temporaire en attendant `movies:sync` de l'étape 5) :
+
+- titre modifié à la main, `SyncMovie` dispatché → log `movie 5 synced, 1 column(s) changed: title`, titre restauré ;
+- `tmdb_id` mis à `999999999` → un seul warning `not found at TMDB`, pas de retry ;
+- `movieId` qui n'existe pas → `no longer exists, sync skipped`, pas d'erreur ;
+- TMDB rendu injoignable (`TMDB_BASE_URL=http://127.0.0.1:9` pour un 2e worker) → 6 tentatives avec des délais d'environ 10 s, 16 s, 40 s, 66 s, 123 s, puis `sync failed for good`. Pendant ce temps, un autre film passe normalement sur le worker normal ;
+- base remise à l'état du seed, puis `SyncAllMovies` → `dispatched 99 SyncMovie`, 47 logs `synced`, 52 `already up to date`, 0 erreur, queue vide à la fin.
+
 ### Étape 4 : Planifier la synchronisation
+
+Quoi : lancer `SyncAllMovies` chaque nuit à 3h heure de Paris, avec la planification de `@adonisjs/queue`, pas de `cron` système. Planif dans le code, versionnée avec le repo.
+
+Comment : une ligne dans `start/scheduler.ts` :
+
+```ts
+await SyncAllMovies.schedule({}).id('sync-all-movies').cron('0 3 * * *').timezone('Europe/Paris').run()
+```
+
+- `start/scheduler.ts` est chargé seulement par le serveur HTTP (preload `web` dans `adonisrc.ts`). Au démarrage il enregistre la planif dans `queue_schedules` ;
+- l'enregistrement est un upsert sur l'`id` : redémarrer le serveur update la même ligne, pas de doublon ;
+- c'est le worker qui exécute : il regarde les planifs arrivées à échéance (`next_run_at`), dispatch le job et calcule la prochaine date ;
+- `timezone('Europe/Paris')` obligatoire : par défaut c'est UTC, donc 3h UTC = 4h ou 5h à Paris. Avec le fuseau, 3h Paris = 2h UTC l'hiver, 1h UTC l'été.
+
+Fichiers :
+
+- `start/scheduler.ts` : la planif, avec un commentaire sur qui enregistre / qui exécute et le fuseau.
+
+IA :
+
+- `id` fixe (`sync-all-movies`) : sans id, la planif prend le nom du job, ça marche aussi, mais si on planifie 2 fois le même job ça se marcherait dessus. Gardé.
+- pour tester sans attendre 3h : passer `next_run_at` dans le passé en base, plutôt que `trigger()` qui dispatch direct sans passer par `next_run_at`. Gardé, ça teste le vrai chemin du worker.
+- rien refusé sur cette étape.
+
+Vérif :
+
+- serveur démarré 3 fois → toujours 1 seule ligne dans `queue_schedules` ;
+- `node ace queue:scheduler:list` → `sync-all-movies | SyncAllMovies | 0 3 * * * | active | ... | 2026-12-15T02:00:00.000Z` (2h UTC = 3h Paris en hiver) ;
+- serveur arrêté, worker seul, `next_run_at` mis dans le passé avec sqlite → log `dispatching scheduled job SyncAllMovies`, puis `dispatched 99 SyncMovie job(s)`, 0 erreur. Après, `run_count` = 1 et `next_run_at` revient au lendemain 3h Paris.
 
 ### Étape 5 : La commande `movies:sync`
 
+Quoi : une commande ace pour relancer la synchro à la main : un film tout de suite, un film via la queue, ou tout le catalogue.
+
+Comment : une classe dans `commands/` qui hérite de `BaseCommand`, chargée toute seule par ace. `@args.string` pour l'id du film (optionnel), `@flags.boolean` pour `--queue` et `--all`. `startApp: true` pour avoir la base et les modèles. La commande ne fait qu'appeler le service (étape 2) ou dispatch les jobs (étape 3).
+
+| Commande | Effet |
+| --- | --- |
+| `node ace movies:sync 42` | synchro du film 42 direct, tableau Colonne / Avant / Après |
+| `node ace movies:sync 42 --queue` | `SyncMovie` mis en queue, le worker le traite |
+| `node ace movies:sync --all` | `SyncAllMovies` mis en queue, le worker fait le reste (pas 99 appels TMDB dans la commande, même chemin que le job planifié) |
+
+Fichiers :
+
+- `commands/movies_sync.ts` : la commande. Erreur → `this.logger.error(...)` + `this.exitCode = 1`. Film déjà à jour → message `déjà à jour` au lieu d'un tableau vide. Valeurs longues coupées à 60 caractères avec « … », `null` affiché « — ».
+
+Cas d'erreur, exit 1 : pas d'id ni `--all`, id pas un entier, id + `--all`, film pas en base, film absent de TMDB (404), TMDB en panne (message qui conseille `--queue`). On met `exitCode = 1` plutôt que throw : message propre au lieu d'une stack trace.
+
+IA :
+
+- vérifier que le film existe aussi avec `--queue`, avant de dispatcher : sinon on met en queue un job pour un film qui n'existe pas. Gardé.
+- `--all --queue` accepté avec un message : `--all` passe toujours par la queue de toute façon. Gardé.
+- rien refusé sur cette étape.
+
+Vérif :
+
+- titre et `vote_count` du film 12 modifiés à la main → `node ace movies:sync 12` → tableau avec `title` et `vote_count`, avant / après, exit 0 ;
+- relancé direct → `Film 12 « Maman, j'ai raté l'avion ! » déjà à jour.` ;
+- `node ace movies:sync` sans rien → erreur, `echo $?` → 1. Pareil pour `999999` (pas en base), `abc`, `2 --all`, et un film avec un `tmdb_id` bidon (404) ;
+- synopsis long → coupé avec « … » dans le tableau ;
+- `TMDB_BASE_URL=http://127.0.0.1:9/3 node ace movies:sync 2` (TMDB injoignable) → `Échec de la mise à jour…`, exit 1, rien modifié ;
+- `movies:sync 2 --queue` avec le worker lancé → la commande rend la main direct, le worker log `movie 2 synced` ;
+- `movies:sync --all` → le worker log `dispatched 99 SyncMovie job(s)`, queue vide à la fin, 0 erreur.
+
 ### Étape 6 : Importer les prochaines sorties
 
+Quoi : le seeder n'importe que les films populaires, presque aucun film à venir en base. On importe les prochaines sorties en salle en France (`GET movie/upcoming` avec `region=FR`), chaque nuit avant la synchro de 3h.
+
+Comment : un service d'import, utilisé par le job, la commande et le seeder (même code partout).
+
+- lit les pages une par une, max 5 (`MAX_UPCOMING_PAGES`, 100 films, la liste FR en fait ~50), stop avant si `total_pages` est atteint ;
+- garde seulement les films qui sortent aujourd'hui ou plus tard. « Aujourd'hui » = date du jour à Paris (`todayInParis()`), pas celle du serveur ;
+- dédoublonne par id TMDB (un film peut être sur 2 pages), puis `updateOrCreateMany('tmdbId', ...)` : film connu → update, sinon création. Pas de doublon possible ;
+- toutes les pages sont lues avant d'écrire : si TMDB plante au milieu, la base n'est pas touchée.
+
+Fichiers :
+
+- `app/services/upcoming_import_service.ts` : l'import, renvoie `{ added, updated, skipped }` (`updated` = films déjà en base) ;
+- `app/services/tmdb_service.ts` : `upcoming(page)`, région `FR` en constante, et `movie()` qui renvoie la date FR (`frenchReleaseDate()`) ;
+- `app/jobs/import_upcoming_movies.ts` : `ImportUpcomingMovies`, queue `tmdb`, mêmes retries que `SyncMovie` ;
+- `commands/movies_upcoming.ts` : `node ace movies:upcoming` (direct, affiche ajoutés / mis à jour), `--queue` pour passer par le worker ;
+- `start/scheduler.ts` : planif `import-upcoming-movies` à 2h30 Paris, avant la synchro de 3h ;
+- `database/seeders/movie_seeder.ts` : appelle aussi l'import après les populaires ;
+- `tests/unit/upcoming_import_service.spec.ts` : tests du « aujourd'hui à Paris » (juste après minuit, hiver et été) et du filtre de date ;
+- `tests/unit/french_release_date.spec.ts` : tests du choix de la date FR.
+
+IA :
+
+- planif à 2h30 : comme ça les films importés passent aussi dans la synchro de 3h. Gardé.
+- **corrigé** : après l'import, la synchro remettait une autre date de sortie. `movie/upcoming?region=FR` donne la date de sortie en France, mais la fiche détaillée `movie/{id}` donne la date principale. Ex. un film importé au 6 janvier 2027 repassait au 10 décembre 2026 → considéré comme déjà sorti. Correction : `movie/{id}` demande aussi `release_dates`, on prend la date FR en salle (`frenchReleaseDate()`). Voir « Ce qui m'a posé problème ».
+- rien refusé sur cette étape.
+
+Vérif :
+
+- avant : 99 films, 4 dans le futur ;
+- `node ace movies:upcoming` → 43 ajoutés, 3 déjà en base mis à jour, 3 ignorés (date passée ou vide). Après : 142 films, 48 dans le futur (4 + 43 ajoutés + 1 déjà en base dont la date FR est dans le futur), aucun film ajouté avec une date passée ;
+- relancé → 0 ajouté, 46 mis à jour, toujours 142 films. `select tmdb_id, count(*) from movies group by tmdb_id having count(*) > 1` → rien ;
+- `--queue` → la commande rend la main direct, le worker log les compteurs ;
+- serveur démarré → `queue:scheduler:list` montre `import-upcoming-movies` (prochain passage 01:30 UTC = 2h30 Paris) et `sync-all-movies` (02:00 UTC = 3h Paris) ;
+- `node ace db:seed` relancé → toujours 142 films, pas de doublon ;
+- après la correction : import puis synchro complète, 2 fois → 0 date changée au 2e tour.
+
 ### Étape 7 : La section « Prochainement au cinéma »
+
+Quoi : une section sur l'accueil avec 6 films à venir, du plus proche au plus lointain, avec « Sortie le 9 décembre 2026 » à la place de l'année et de la note. Pas de « Tout voir ». La bannière « À l'affiche » ne doit jamais montrer un film pas encore sorti.
+
+Comment : la règle « sorti / pas encore sorti » est écrite à un seul endroit, dans le modèle `Movie` : un film est à venir si `release_date > aujourd'hui à Paris` (un film qui sort aujourd'hui est sorti). Elle sert pour les requêtes (scopes `upcoming` et `released`). Le getter `isUpcoming` n'est pas encore utilisé, prévu pour l'étape 8. Tri par date puis par `id`, pour un ordre stable. Pas de « Tout voir » : le catalogue n'est pas trié par date de sortie.
+
+Fichiers :
+
+- `app/models/movie.ts` : la règle, scopes `upcoming()` / `released()`, getter `isUpcoming` ;
+- `app/utils/dates.ts` : `todayInParis()`, la date du jour à Paris, pas celle du serveur ;
+- `app/controllers/home_controller.ts` : nouvelle requête `upcoming` (scope `upcoming`, tri par date croissante, 6 films). `featured` (bannière) et « Dernières sorties » passent par le scope `released` au lieu de `DateTime.now()` du serveur ;
+- `app/transformers/movie_transformer.ts` : `releaseDateText` (« 9 décembre 2026 », « 1er janvier 2027 ») formaté côté serveur ;
+- `inertia/components/movie_rail.tsx` : props `showAllLink` (cacher « Tout voir ») et `cardDisplay` ;
+- `inertia/components/movie_card.tsx` : mode `release` qui affiche « Sortie le … » au lieu de année · note ;
+- `inertia/pages/home.tsx` : la nouvelle section, avec `showAllLink={false}` et `cardDisplay="release"`. Si la liste est vide, `MovieRail` ne rend rien ;
+- `tests/unit/release_date_display.spec.ts` : tests de la règle et du format de date.
+
+IA :
+
+- date formatée côté serveur avec Luxon, pas dans le navigateur : `new Date('2026-12-09')` = minuit UTC → 8 décembre affiché à l'ouest de UTC. Gardé.
+- la bannière ne prenait aucun filtre de date avant. Corrigé avec le scope `released`.
+- « Dernières sorties » utilisait la date du serveur au lieu de Paris. Corrigé avec le même scope.
+- rien refusé sur cette étape.
+
+Vérif :
+
+- `select id, title, release_date from movies where release_date > date('now','localtime') order by release_date, id limit 6` → mêmes 6 films, même ordre que sur la page ;
+- capture de la page (Playwright, 1280 px) : « Sortie le 15 décembre 2026 », « Sortie le 16 décembre 2026 », pas de « Tout voir » sur la section, les autres sections inchangées (année · note, « Tout voir ») ;
+- bannière : film sorti le 11/12/2026. Testé aussi avec une fausse date du jour : elle saute les films pas encore sortis ;
+- toutes les dates futures reculées de 10 ans (base sauvegardée avant, remise après) → la section disparaît de la page ;
+- navigateur forcé sur le fuseau de Los Angeles → toujours les bonnes dates ;
+- `npm test` → tests de `release_date_display` OK.
 
 ### Étape 8 : Suivre un film à venir
 
@@ -122,6 +292,10 @@ README écrit par moi, reformulé avec ChatGPT.
 Règles ajoutées en cours de route :
 
 - **Commentaires, logs et commits en anglais** (commit `ae0162b`). La première version demandait des commentaires en français, alors que les messages de commit étaient déjà en anglais (Conventional Commits), comme le code. Le projet mélangeait donc deux langues. J'ai unifié : tout ce qui est technique est en anglais, et seul le texte affiché aux utilisateurs reste en français.
+- **Méthode de travail** (commit `bf9275f`) : avant chaque étape l'agent explique les notions Adonis, le code passe par des sous-agents avec un prompt rédigé par l'agent principal, le README passe par moi. Sinon l'agent écrit tout d'un bloc et le README n'est plus le mien.
+- **Planifs : `id` fixe + `timezone('Europe/Paris')`** (préventif, étape 4) : par défaut une planif est en UTC, donc 3h UTC = 4h ou 5h à Paris. Et sans `id` fixe, l'id par défaut est le nom du job : deux planifs du même job (ex. 3h et 15h) s'écrasent.
+- **Pas de retry dans `ky`** (repéré en relisant le code à l'étape 2) : `ky` retentait déjà 2 fois tout seul, en plus des retries de la queue → jusqu'à 3 appels TMDB par tentative.
+- **Jobs TMDB dans la queue `tmdb`** (préventif, étape 1) : par défaut le worker n'écoute que `default`, un job mis ailleurs sans déclarer la queue ne tourne jamais.
 
 ### Skills
 
@@ -145,10 +319,22 @@ Avec la file, chaque tâche est un job enregistré en base qui survit à un red�
 
 ### Étape 3
 
+**Pourquoi un job par film plutôt qu'un seul job qui boucle sur tout le catalogue ?**
+
+Avec un seul job qui boucle, si TMDB plante au film 50, tout le job échoue. Le retry repart du film 1 et rappelle TMDB pour 49 films déjà faits, et si ça replante, les films 51 à 99 ne sont jamais traités.
+
+Avec un job par film, chaque film a ses propres tentatives : seul celui qui plante est retenté, les autres passent. Un job en attente de retry ne bloque pas le worker, donc les autres films continuent. Le worker en fait 5 en parallèle, et dans les logs on voit direct quel film a planté.
+
 ### Étape 9
 
 ## 5. Schéma : parcours d'une alerte de sortie
 
 ## 6. Ce qui m'a posé problème
+
+**La date de sortie qui change toute seule (étape 6).** Après l'import des prochaines sorties, `node ace movies:sync` sur un film importé changeait sa `release_date` : 2027-01-06 → 2026-12-10, 2026-12-23 → 2026-11-06… 5 films sur 8 testés. Trouvé en lançant `movies:sync` sur les films importés, puis en comparant la réponse de `movie/upcoming` et celle de `movie/{id}` pour un même film.
+
+Compris : deux endpoints TMDB, deux dates. `movie/upcoming?region=FR` donne la date de sortie en France, `movie/{id}` donne la date « principale » (souvent la première sortie dans le monde). Donc chaque nuit l'import de 2h30 met la date FR, la synchro de 3h remet la date principale. Un film à venir passait pour déjà sorti, donc plus dans « Prochainement » et pas d'alerte le bon jour (étapes 7 à 10).
+
+Corrigé : `movie/{id}` est appelé avec `append_to_response=release_dates`, et `frenchReleaseDate()` prend la date de sortie en salle en France (type 3, sinon type 2 sortie limitée), sinon la date principale. Le reste du code (conversion, service de synchro) ne change pas. Vérif : import + synchro complète deux fois → 0 date changée au 2e tour. Des tests unitaires couvrent le choix de la date.
 
 ## 7. Ce que je n'ai pas compris ou pas terminé
