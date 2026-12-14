@@ -35,7 +35,7 @@ catalogue avec TMDB et alerter les utilisateurs ».
 
 - Commits : Conventional Commits en anglais, `type(scope): message`.
 - Fichiers en `snake_case`, classes en `PascalCase`.
-- Commentaires de code en français.
+- Commentaires de code, logs et messages de commit en anglais ; le texte affiché dans l'interface reste en français.
 
 ## Interdits
 
