@@ -37,6 +37,16 @@ catalogue avec TMDB et alerter les utilisateurs ».
 - Fichiers en `snake_case`, classes en `PascalCase`.
 - Commentaires de code, logs et messages de commit en anglais ; le texte affiché dans l'interface reste en français.
 
+## Méthode de travail
+
+- Le TP avance étape par étape. Avant chaque étape, l'agent explique les notions
+  AdonisJS utilisées (pas Git) et ce que le README attend.
+- Génération de code : l'agent principal ne code pas lui-même. Il rédige un
+  prompt pour un sous-agent (objectif, fichiers, critères de réussite du sujet)
+  et relit le résultat avant de le présenter.
+- `README.md` : rédigé par l'étudiant. L'agent n'y insère que le texte dicté,
+  sans le reformuler.
+
 ## Interdits
 
 - Ne jamais lire, afficher ni commiter `.env` (clés TMDB).
