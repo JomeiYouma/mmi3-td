@@ -19,12 +19,16 @@ npm run worker   # worker de la file, écoute les files default et tmdb
 
 Ai forké le dépôt sur GitHub puis cloné mon fork. Le dépôt local a deux remotes : `origin` pour mon fork, où je pousse le diff, et `upstream` pour le dépôt d'origine, au cas où des mises à jour sont publiées.
 
-Ai copié `.env.example` en `.env` et mis mon jeton TMDB dedans. Ce fichier n'est pas commité parce qu'il est dans le `.gitignore` : il contient un secret. Ensuite, `npm install`, `node ace migration:run` pour créer les tables, et `node ace db:seed` pour importer les films populaires de TMDB et les utilisateurs de test.
+Ai copié `.env.example` en `.env` et mis mon jeton TMDB dedans. Ce fichier n'est pas commité parce qu'il est gitignoré : il contient un secret. Ensuite, `npm install`, `node ace migration:run` pour créer les tables, et `node ace db:seed` pour importer les films populaires de TMDB et les utilisateurs de test.
 
 Fichiers créés :
 
 - `.env`
 - `AGENTS.md`
+
+IA : aide pour `AGENTS.md`, règle sur la langue des commentaires corrigée après coup (voir Agent IA).
+
+Vérif : `npm run dev` → catalogue affiché sur http://localhost:3333, 99 films en base après le seed. Le fork affiche « forked from batosai/mmi3-td ».
 
 
 ### Étape 1 : Installer la queue
@@ -35,29 +39,29 @@ Comment : `node ace configure @adonisjs/queue` avec le driver `database`, puis `
 
 Fichiers updated :
 
-- `config/queue.ts` : la config de la file (driver, file `tmdb` déclarée, 5 jobs en parallèle maximum, jobs cherchés dans `app/jobs/`) ;
-- `start/scheduler.ts` : vide pour l'instant, c'est là que j'écrirai les planifications ;
-- la migration `create_queue_tables` : crée `queue_jobs` (les jobs en attente) et `queue_schedules` (les planifications) ;
-- `adonisrc.ts` : enregistre le provider de la file, les commandes `queue:*`, et charge `start/scheduler.ts` au démarrage du serveur web ;
-- `start/env.ts` et `.env.example` : la variable `QUEUE_DRIVER`, vérifiée au démarrage ;
-- `config/database.ts` : le mode WAL de SQLite, et l'exclusion des tables de la file de `database/schema.ts` ;
-- `package.json` : le paquet, l'alias `#jobs/*` et le script `npm run worker`.
+- `config/queue.ts` : config de la queue (driver, queue `tmdb`, 5 jobs en parallèle max) ;
+- `start/scheduler.ts` : vide pour l'instant, pour les planifs ;
+- migration `create_queue_tables` : tables `queue_jobs` et `queue_schedules` ;
+- `adonisrc.ts` : provider, commandes `queue:*`, `start/scheduler.ts` chargé au start du serveur web ;
+- `start/env.ts` et `.env.example` : variable `QUEUE_DRIVER` ;
+- `config/database.ts` : mode WAL + tables de la queue exclues de `database/schema.ts` ;
+- `package.json` : le package, l'alias `#jobs/*`, le script `npm run worker`.
 
-Les tables de la file sont gérées par le paquet, pas par des modèles Lucid : elles n'ont rien à faire dans `database/schema.ts`, qui sert de base aux modèles. Elles en sont exclues avec l'option `schemaGeneration.excludeTables`.
+Tables de la queue gérées par le package, pas par Lucid, donc rien à faire dans `schema.ts` → `schemaGeneration.excludeTables`.
 
-Ce que l'IA a proposé :
+IA :
 
-- passer `@adonisjs/core` de 7.5 à 7.7, parce que `@adonisjs/queue` demande au moins la 7.6. Gardé, sinon l'installation ne passait pas ;
-- par défaut, le worker n'écoute que la file `default`. Un job rangé dans `tmdb` ne serait jamais traité. Le script `npm run worker` lance donc `queue:work --all-queues`, qui écoute `default` et toutes les files déclarées dans `config/queue.ts` ;
-- activer le mode WAL de SQLite : le serveur, le worker et les commandes écrivent dans le même fichier, et sans WAL on risque des erreurs `database is locked` ;
-- en plus, sans que ce soit demandé, un `busy_timeout` de 5 secondes : si la base est occupée, l'écriture attend au lieu d'échouer tout de suite. Gardé, parce qu'on a trois process sur le même fichier.
+- update `@adonisjs/core` 7.5 → 7.7, `@adonisjs/queue` demande la 7.6 min. Gardé.
+- le worker n'écoute que `default` par défaut, donc `queue:work --all-queues` pour prendre `tmdb` aussi. Gardé.
+- mode WAL : serveur, worker et commandes écrivent dans le même SQLite, sinon `database is locked`. Gardé.
+- `busy_timeout` de 5 s, pas demandé : si la base est occupée, on attend au lieu de planter. Gardé, 3 process sur le même fichier.
 
-Vérification :
+Vérif :
 
-- après `node ace migration:run`, `sqlite3 tmp/db.sqlite3 .tables` affiche `queue_jobs` et `queue_schedules`, et `database/schema.ts` ne les contient pas ;
-- `sqlite3 tmp/db.sqlite3 'PRAGMA journal_mode;'` répond `wal` ;
-- `npm run worker` affiche `Starting worker for queues: default, tmdb` sans erreur (avec un avertissement « No jobs found », normal tant qu'aucun job n'existe) ;
-- `npm run dev` affiche toujours le catalogue.
+- `node ace migration:run` puis `sqlite3 tmp/db.sqlite3 .tables` → `queue_jobs` et `queue_schedules`, absentes de `schema.ts` ;
+- `PRAGMA journal_mode;` → `wal` ;
+- `npm run worker` → `Starting worker for queues: default, tmdb`, pas d'erreur (juste « No jobs found », normal, aucun job pour l'instant) ;
+- `npm run dev` → catalogue toujours OK.
 
 ### Étape 2 : Update un film depuis TMDB
 
