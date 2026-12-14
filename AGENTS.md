@@ -23,6 +23,8 @@ catalogue avec TMDB et alerter les utilisateurs ».
 - `npm run dev` : serveur HTTP avec HMR (port 3333).
 - `node ace migration:run`, `node ace db:seed`.
 - `npm run typecheck`, `npm run lint`, `npm test`.
+- `npm run worker` : worker `@adonisjs/queue` (`queue:work --all-queues`), écoute
+  les files `default` et `tmdb` (jobs TMDB), déclarées dans `config/queue.ts`.
 
 ## Contraintes du TP
 
