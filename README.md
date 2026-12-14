@@ -22,6 +22,8 @@ node ace movies:sync 42 --queue   # film 42 via la queue (worker)
 node ace movies:sync --all        # tout le catalogue via la queue
 node ace movies:upcoming          # import des prochaines sorties FR, affiche ajoutés / mis à jour
 node ace movies:upcoming --queue  # pareil via la queue
+node ace notify:movie-releases           # alertes de sortie du jour, via la queue
+node ace notify:movie-releases --dry-run # liste film → email, n'envoie rien
 node ace queue:scheduler:list     # voir les planifs
 ```
 
@@ -319,7 +321,71 @@ Vérif (MailDev, serveur et worker lancés, test dans Chrome avec Playwright) :
 
 ### Étape 9 : Envoyer les alertes le jour de la sortie
 
+Quoi : chaque matin à 8h heure de Paris, les abonnés d'un film qui sort aujourd'hui reçoivent un email. Jamais 2 fois la même alerte, et un email en échec définitif n'est pas marqué comme envoyé.
+
+Comment :
+
+- planif `send-release-alerts` à 8h Paris dans `start/scheduler.ts`, après la synchro de 3h (dates à jour) ;
+- le job planifié `DispatchReleaseAlerts` n'envoie rien lui-même : il cherche les suivis à alerter et dispatch un `SendReleaseAlert({ followId })` par email, dans la queue `mails`. Un email qui plante est retenté seul ;
+- les suivis à alerter : `alert_sent_at` null, film sorti (scope `released` de l'étape 7), et sorti il y a 7 jours max. Si un passage a été raté (worker arrêté), les alertes en retard partent au passage suivant, avec « Déjà en salle : … » comme sujet ;
+- `alert_sent_at` est rempli seulement après l'envoi réussi. Échec définitif → reste null, retenté au prochain passage (tant que le film est sorti depuis 7 jours max).
+
+Pas de double envoi, 4 protections :
+
+- on ne prend que les suivis avec `alert_sent_at` null ;
+- chaque job est dispatché avec `.dedup({ id: 'follow-<id>' })` : tant qu'un job pour ce suivi est en queue (en attente, en retry ou en cours), un 2e dispatch est ignoré. `dispatchMany` refuse la dédup, donc un `dispatch` par suivi ;
+- le job d'envoi relit le suivi avant d'envoyer : déjà envoyé ou supprimé → il ne fait rien ;
+- `alert_sent_at` écrit avant que la ligne du job disparaisse, donc la dédup ne se libère qu'une fois le suivi marqué.
+
+Fichiers :
+
+- `app/services/release_alert_service.ts` : la requête des alertes à envoyer, à un seul endroit (job + commande) ;
+- `app/jobs/dispatch_release_alerts.ts` : le job planifié, 1 dispatch dédupliqué par suivi ;
+- `app/jobs/send_release_alert.ts` : l'envoi d'un email, 8 retries en backoff exponentiel (30 s → 30 min, ~1h30 de panne couverte), marque `alert_sent_at` après l'envoi ;
+- `app/mails/movie_release_alert.ts` + `resources/views/emails/movie_release_alert_html.edge` : l'email ;
+- `start/scheduler.ts` : la planif à 8h ;
+- `tests/functional/release_alert.spec.ts` : 5 tests (sélection et limite de 7 jours, 1 job dédupliqué par alerte, pas de 2e envoi, sujet en retard, échec SMTP → pas marqué).
+
+IA :
+
+- limite de 7 jours de retard : au-delà l'email ne sert plus à rien, et ça évite d'envoyer d'un coup un vieux stock d'alertes (base restaurée, date bougée par TMDB). Gardé.
+- `removeOnFail: true` sur le job d'envoi : sinon la ligne en échec garde le dedup id et bloque ce suivi pour toujours. Gardé.
+- `dispatchMany` (prévu sur mon schéma) remplacé par un `dispatch` par suivi, pour pouvoir utiliser la dédup. Corrigé.
+- `markSent` log l'erreur au lieu de la lancer : sinon la queue retente et renvoie l'email. Gardé.
+
+Vérif (MailDev + worker lancés) :
+
+- peter et ben suivent « La bola negra », date de sortie mise à aujourd'hui avec sqlite ;
+- `node ace notify:movie-releases --dry-run` → 2 lignes (film → email), rien envoyé ;
+- `node ace notify:movie-releases` 2 fois de suite → MailDev : **2 emails** « Sortie aujourd'hui : La bola negra » (peter, ben), pas 4. `alert_sent_at` rempli pour les deux ;
+- 3e fois → « Aucune alerte de sortie à envoyer » ;
+- MailDev coupé, retries baissés le temps du test → `failed for good, not marked as sent`, `alert_sent_at` reste null. MailDev relancé, commande relancée → 1 email ;
+- film sorti hier, alerte pas envoyée → pris par le passage suivant, sujet « Déjà en salle : … » ;
+- serveur démarré → `queue:scheduler:list` montre `send-release-alerts`, prochain passage 07:00 UTC = 8h Paris. `next_run_at` mis dans le passé → le worker lance le job et envoie l'alerte.
+
 ### Étape 10 : La commande `notify:movie-releases`
+
+Quoi : lancer l'envoi des alertes du jour à la main, ou juste voir ce qui partirait.
+
+Comment :
+
+| Commande | Effet |
+| --- | --- |
+| `node ace notify:movie-releases` | dispatch `DispatchReleaseAlerts`, le même job que la planif de 8h : mêmes retries, même protection contre les doublons |
+| `node ace notify:movie-releases --dry-run` | tableau Film / Sortie / Email, rien envoyé ni mis en queue |
+
+Rien à envoyer → « Aucune alerte de sortie à envoyer », dans les 2 modes. La commande utilise la même requête que le job (`release_alert_service.ts`).
+
+Fichiers :
+
+- `commands/notify_movie_releases.ts` : la commande.
+
+IA :
+
+- vérifier s'il y a des alertes avant de dispatcher, pour afficher « rien à envoyer » direct au lieu de mettre un job vide en queue. Gardé.
+- rien refusé sur cette étape.
+
+Vérif : voir étape 9 (2 lancements → 2 emails, 3e lancement → rien à envoyer, `--dry-run` → rien dans MailDev ni dans `queue_jobs`).
 
 ## 3. Agent IA
 
@@ -341,6 +407,12 @@ Règles ajoutées en cours de route :
 - **Jobs TMDB dans la queue `tmdb`** (préventif, étape 1) : par défaut le worker n'écoute que `default`, un job mis ailleurs sans déclarer la queue ne tourne jamais.
 
 ### Skills
+
+Pas de skill créée. Chaque étape passait par un prompt de sous-agent écrit pour l'étape (objectif, fichiers, critères du sujet, vérifs), et `AGENTS.md` suffisait pour le contexte général. Chaque étape était différente, donc pas de skill.
+
+Le seul candidat : **créer un job `@adonisjs/queue`**, fait 6 fois dans le TP (`SyncMovie`, `SyncAllMovies`, `ImportUpcomingMovies`, `SendFollowConfirmation`, `DispatchReleaseAlerts`, `SendReleaseAlert`), souvent avec les mêmes règles : queue nommée, retries en backoff exponentiel pour les jobs d'envoi ou d'appel TMDB, payload = juste un id, le job relit la base, `failed()` qui log la cause, logs en anglais.
+
+Description possible : « Créer un job @adonisjs/queue dans app/jobs selon les conventions du projet (queue tmdb ou mails, retry exponentiel, payload id seul, failed() qui log error.cause). À utiliser dès qu'un traitement doit passer en arrière-plan. »
 
 ## 4. Réponses aux questions « À savoir expliquer »
 
@@ -370,6 +442,10 @@ Avec un job par film, chaque film a ses propres tentatives : seul celui qui plan
 
 ### Étape 9
 
+**Pourquoi la contrainte « ne jamais ralentir la requête HTTP » est-elle respectée par construction pour l'alerte du jour J ?**
+
+Parce qu'il n'y a aucune requête HTTP dans l'envoi de l'alerte. Le clic sur « M'avertir à la sortie » écrit juste une ligne dans `movie_follows` (et dispatch l'email de confirmation). L'alerte du jour J part de la planif de 8h : c'est le worker qui lance `DispatchReleaseAlerts`, puis un `SendReleaseAlert` par email. Tout se passe dans le process du worker, des jours après la requête. Même si le SMTP est lent ou en panne, aucun utilisateur n'attend.
+
 ## 5. Schéma : parcours d'une alerte de sortie
 
 ![Parcours d'une alerte de sortie](docs/parcours_alerte_sortie.png)
@@ -383,3 +459,14 @@ Compris : deux endpoints TMDB, deux dates. `movie/upcoming?region=FR` donne la d
 Corrigé : `movie/{id}` est appelé avec `append_to_response=release_dates`, et `frenchReleaseDate()` prend la date de sortie en salle en France (type 3, sinon type 2 sortie limitée), sinon la date principale. Le reste du code (conversion, service de synchro) ne change pas. Vérif : import + synchro complète deux fois → 0 date changée au 2e tour. Des tests unitaires couvrent le choix de la date.
 
 ## 7. Ce que je n'ai pas compris ou pas terminé
+
+- les vraies exécutions à 2h30, 3h et 8h pas observées : testées en mettant `next_run_at` dans le passé ;
+- notes et votes : `movie/upcoming` et `movie/{id}` ne donnent pas toujours les mêmes valeurs, donc l'import de 2h30 et la synchro de 3h réécrivent `vote_average` / `vote_count` chaque nuit. Pas grave, mais ça fait des « changements » dans les logs ;
+- le seeder importe les populaires avec la date principale, la date FR n'arrive qu'à la première synchro ;
+- si le worker plante pile entre l'envoi SMTP et la mise à jour de `alert_sent_at`, l'email peut partir 2 fois, rare ;
+- `failed()` de `SendFollowConfirmation` log une cause vide quand le SMTP est injoignable, corrigé seulement dans `SendReleaseAlert` (`describeCause`) ;
+- au-delà de 7 jours de retard, une alerte n'est jamais envoyée, sans trace ;
+- `DispatchReleaseAlerts` n'a que 2 retries : s'il échoue pour de bon, pas d'alerte avant le lendemain ;
+- envoi testé seulement avec MailDev, pas de vrai SMTP ;
+- `npm run lint` signale 2 erreurs de format dans `database/schema.ts` : fichier régénéré par Lucid à chaque migration, pas au format prettier, et on ne le touche pas à la main ;
+- erreurs TypeScript déjà là avant le TP (`providers/api_provider.ts`, `reviews_controller.ts`) pas corrigées (bonus).
