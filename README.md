@@ -65,6 +65,34 @@ Vérif :
 
 ### Étape 2 : Update un film depuis TMDB
 
+Quoi : les films en base ne sont importés qu'une fois par le seeder, ensuite les notes, votes, dates changent chez TMDB. Il faut un service qui prend un film de la base, récupère sa fiche TMDB (`GET movie/{id}`) et update la base, seulement si quelque chose a changé.
+
+Comment : on passe par le dirty checking de Lucid. `movie.merge(...)` avec les valeurs TMDB, puis `$isDirty` dit si quelque chose a changé, `$dirty` donne les nouvelles valeurs et `$original` les anciennes. Pas de changement → pas de `save()`, on renvoie `[]`.
+
+Fichiers :
+
+- `app/services/tmdb_movie_mapper.ts` : `toMovieAttributes()`, la seule conversion film TMDB → attributs du modèle (snake_case → camelCase, date texte → `DateTime`, overview ou date vide → `null`) ;
+- `app/services/movie_sync_service.ts` : `sync(movie)`, update le film et renvoie la liste `{ column, before, after }` ;
+- `app/services/tmdb_service.ts` : ajout de `movie(tmdbId)` pour l'endpoint Movie details, langue `fr-FR` en constante partagée ;
+- `app/exceptions/tmdb_movie_not_found_exception.ts` : erreur dédiée quand TMDB répond 404 ;
+- `database/seeders/movie_seeder.ts` : utilise `toMovieAttributes()` au lieu de sa propre conversion ;
+- `tests/unit/tmdb_movie_mapper.spec.ts` : tests de la conversion, sans réseau.
+
+IA :
+
+- sortir la conversion du seeder dans un fichier à part, pour que seeder et synchro utilisent la même. Gardé, c'est demandé par le sujet.
+- même langue `fr-FR` partout : sinon titres et synopsis changent de langue à chaque synchro et sont toujours vus comme modifiés. Gardé.
+- une erreur dédiée pour le 404, les autres erreurs (réseau, 5xx, 429) remontent telles quelles. Gardé, ça prépare l'étape 3 : 404 → pas de retry, le reste → retry.
+- dates renvoyées en texte (`2026-10-19`) dans la liste des changements, pour pouvoir les afficher direct. Gardé.
+
+Vérif :
+
+- titre d'un film modifié à la main (`update movies set title='Titre bidon' where id=10`), synchro → `[{"column":"title","before":"Titre bidon","after":"Dune : Troisième partie"}]`, titre restauré ;
+- synchro relancée direct → `[]`, rien d'écrit ;
+- synchro de tout le catalogue deux fois de suite : 47 films changés la première fois (votes et notes bougés depuis le seed), 0 la deuxième ;
+- id inexistant (`999999999`) → `TmdbMovieNotFoundException` ;
+- `npm test` → 2 tests OK.
+
 ### Étape 3 : Les jobs de synchro
 
 ### Étape 4 : Planifier la synchronisation
@@ -82,6 +110,10 @@ Vérif :
 ### Étape 10 : La commande `notify:movie-releases`
 
 ## 3. Agent IA
+
+### Usage de l'IA
+
+README écrit par moi, reformulé avec ChatGPT.
 
 ### AGENTS.md
 
