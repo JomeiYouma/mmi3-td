@@ -32,6 +32,10 @@ catalogue avec TMDB et alerter les utilisateurs ».
   Interdits : `cron` système, `node-cron`, `setInterval`, traitement lancé
   pendant une requête HTTP.
 - Emails : `@adonisjs/mail`.
+- Planifications dans `start/scheduler.ts` uniquement, toujours avec un `id` fixe
+  et `.timezone('Europe/Paris')` (le défaut est UTC).
+- Jobs TMDB dans la file `tmdb`. Pas de retry dans `ky` (`retry: 0`) : les
+  retries sont gérés par la file.
 
 ## Conventions
 
