@@ -393,6 +393,8 @@ Vérif : voir étape 9 (2 lancements → 2 emails, 3e lancement → rien à envo
 
 README écrit par moi, reformulé avec ChatGPT.
 
+Échanges avec les sous-agents (prompts, commandes, rapports) dans [`docs/ia/`](docs/ia/README.md).
+
 ### AGENTS.md
 
 `AGENTS.md` donne à l'agent le contexte du projet sans que j'aie à le répéter à chaque conversation : la stack, où ranger les fichiers, les commandes, les contraintes du TP (tout passe par `@adonisjs/queue`, ni `cron` ni `setInterval`) et les interdits (ne jamais lire ni commiter `.env`, ne pas modifier une migration déjà jouée).
