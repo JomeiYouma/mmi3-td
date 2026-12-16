@@ -387,6 +387,17 @@ IA :
 
 Vérif : voir étape 9 (2 lancements → 2 emails, 3e lancement → rien à envoyer, `--dry-run` → rien dans MailDev ni dans `queue_jobs`).
 
+### Bonus : erreurs TypeScript du projet de départ
+
+Quoi : `npm run typecheck` sortait 2 erreurs déjà là avant le TP.
+
+- `app/controllers/reviews_controller.ts` : `store({ request })` est vide, `request` jamais utilisé. Remplacé par `store({}: HttpContext)`, comme `index` juste au-dessus. Ne change rien, la méthode était déjà vide ;
+- `providers/api_provider.ts` : le serializer était typé avec `SimplePaginatorMetaKeys`, qui décrit les **noms** des clés de pagination (que des `string`), alors que la méthode renvoie les **valeurs** (`total` est un `number`). Remplacé par `LucidPaginatorMetaData` (`@adonisjs/core/types/transformers`), le type que renvoie déjà `isLucidPaginatorMetaData()`.
+
+IA : pas de `@ts-ignore` ni de `as any`, on corrige le type. Gardé.
+
+Vérif : `npm run typecheck` → 0 erreur, `npm test` → 30 tests OK. Pas testé à l'exécution : aucune route n'appelle `ctx.serialize` avec une pagination.
+
 ## 3. Agent IA
 
 ### Usage de l'IA
@@ -471,4 +482,3 @@ Corrigé : `movie/{id}` est appelé avec `append_to_response=release_dates`, et 
 - `DispatchReleaseAlerts` n'a que 2 retries : s'il échoue pour de bon, pas d'alerte avant le lendemain ;
 - envoi testé seulement avec MailDev, pas de vrai SMTP ;
 - `npm run lint` signale 2 erreurs de format dans `database/schema.ts` : fichier régénéré par Lucid à chaque migration, pas au format prettier, et on ne le touche pas à la main ;
-- erreurs TypeScript déjà là avant le TP (`providers/api_provider.ts`, `reviews_controller.ts`) pas corrigées (bonus).

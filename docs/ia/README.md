@@ -23,5 +23,6 @@ Un fichier par sous-agent : le prompt envoyé, les commandes lancées, le rappor
 | [08b-revue-readme-etape-8.md](08b-revue-readme-etape-8.md) | Revue du README, étape 8 |
 | [09-etapes-9-10-alertes-de-sortie.md](09-etapes-9-10-alertes-de-sortie.md) | Étapes 9 et 10 : alertes de sortie + `notify:movie-releases` |
 | [09b-revue-readme-etapes-9-10.md](09b-revue-readme-etapes-9-10.md) | Revue du README, étapes 9 et 10 |
+| [10-bonus-erreurs-typescript.md](10-bonus-erreurs-typescript.md) | Bonus : les 2 erreurs TypeScript du projet de départ |
 
 Ceux où une proposition a été corrigée : `06c` (date de sortie), et les revues `03b` à `09b` (phrases fausses ou trop rédigées dans le README, corrigées avant commit).
