@@ -482,3 +482,88 @@ Corrigé : `movie/{id}` est appelé avec `append_to_response=release_dates`, et 
 - `DispatchReleaseAlerts` n'a que 2 retries : s'il échoue pour de bon, pas d'alerte avant le lendemain ;
 - envoi testé seulement avec MailDev, pas de vrai SMTP ;
 - `npm run lint` signale 2 erreurs de format dans `database/schema.ts` : fichier régénéré par Lucid à chaque migration, pas au format prettier, et on ne le touche pas à la main ;
+
+## 8. Serveurs MCP
+
+Partie « Pour aller plus loin » : recherche, pas de code.
+
+### Comprendre
+
+**C'est quoi, quel problème ça résout ?**
+
+L'agent sait lire les fichiers du repo et lancer des commandes, mais il ne sait rien de l'appli qui tourne : les films en base, qui suit quoi. Un serveur MCP (*Model Context Protocol*, sorti par Anthropic fin 2024) est un programme qui expose des actions et des données à un agent IA, dans un format standard (JSON-RPC). Un seul serveur pour tous les agents (Claude, Cursor, Copilot…), au lieu d'une intégration par outil.
+
+**Qui parle à qui ?**
+
+```
+Utilisateur ──> Agent IA (hôte + client MCP) ──> serveur MCP ──> ciné-club (services, modèles, base)
+```
+
+L'utilisateur parle à l'agent. L'agent contient un client MCP qui se connecte au serveur MCP. Le serveur MCP appelle le code du ciné-club. L'agent ne touche jamais la base direct : il ne peut faire que ce que le serveur expose. Avec `@jrmc/adonis-mcp`, le serveur MCP est une route `/mcp` du serveur HTTP Adonis : pas de process en plus, on réutilise les modèles et services.
+
+**Tools, resources, prompts**
+
+La différence, c'est qui décide de s'en servir :
+
+- **tool** : une action, avec des paramètres, que le **modèle** décide d'appeler. Ciné-club : `follow_movie(movieId)` ;
+- **resource** : une donnée en lecture, avec une URI, que **l'appli hôte (l'agent) ou l'utilisateur** ajoute au contexte. Ciné-club : `movie://42`, la fiche du film 42 (titre, synopsis, date de sortie FR) ;
+- **prompt** : un modèle de demande que **l'utilisateur** choisit (souvent avec `/`). Ciné-club : « mes sorties du mois », qui demande à l'agent de lister mes films suivis qui sortent ce mois-ci.
+
+**Différence avec une API REST ? Avec une skill ?**
+
+API REST : faite pour un dev, qui lit la doc et code les appels. Serveur MCP : il se décrit lui-même (nom, description, schéma des paramètres de chaque tool), et c'est le modèle qui lit les descriptions et choisit quoi appeler → la description doit dire **quand** utiliser le tool.
+
+Skill = des instructions, pour faire une tâche avec les outils que l'agent a déjà (ex. la skill « créer un job » envisagée en section 3). MCP = des nouveaux outils, branchés sur un autre système.
+
+**stdio ou HTTP ?**
+
+- **stdio** : l'agent lance le serveur comme un process sur la même machine et lui parle par l'entrée et la sortie standard. Pour un outil de dev en local, un seul utilisateur, pas d'auth ;
+- **HTTP** (*Streamable HTTP* dans la spec) : le serveur tourne à une URL, plusieurs utilisateurs s'y connectent à distance. Il faut une auth. C'est le cas du ciné-club en ligne.
+
+### Proposition pour le ciné-club
+
+**Usage** : un membre du ciné-club branche son agent sur le site et lui demande « quels films que je suis sortent ce mois-ci ? », « qu'est-ce qui sort au cinéma en janvier ? », « préviens-moi quand Sonic 4 sort ».
+
+**Tools**
+
+| Tool | Description (ce que lit l'agent) | Paramètres | Renvoie |
+| --- | --- | --- | --- |
+| `list_upcoming_movies` | Liste les films pas encore sortis en France, du plus proche au plus lointain. À utiliser quand l'utilisateur demande ce qui sort bientôt au cinéma ou cherche un film à suivre. | `before` (date `AAAA-MM-JJ`, optionnel), `limit` (1 à 50, défaut 10) | id, titre, date de sortie FR, suivi ou non par l'utilisateur |
+| `list_my_followed_movies` | Liste les films suivis par l'utilisateur connecté, avec leur date de sortie et si l'alerte est déjà partie. À utiliser quand l'utilisateur demande quels films il suit ou ce qui sort parmi eux. | `from`, `to` (dates `AAAA-MM-JJ`, optionnelles) | id, titre, date de sortie FR, alerte envoyée ou non |
+| `follow_movie` | Suit un film à venir : l'utilisateur reçoit un email le jour de la sortie. À utiliser seulement quand l'utilisateur demande d'être averti. Refuse un film déjà sorti. | `movieId` (id local, obtenu avec `list_upcoming_movies`) | `followed`, `already_following`, `released` ou film introuvable |
+
+Les 2 premiers en `@isReadOnly()`, `follow_movie` en `@isIdempotent()` (suivre 2 fois = 1 seul suivi, c'est la base qui le garantit).
+
+**Intégration**
+
+- paquet : [`@jrmc/adonis-mcp`](https://github.com/batosai/adonis-mcp) (AdonisJS 7), `node ace add @jrmc/adonis-mcp` → `config/mcp.ts` ;
+- les tools dans `app/mcp/tools/`, créés avec `node ace make:mcp-tool` ;
+- route dans `start/routes.ts` : `router.mcp()` (`/mcp`) avec `middleware.mcp()` et le middleware d'auth (ordre exact selon le guard, voir `docs/authentication.md` du paquet), transport HTTP ;
+- `/mcp` ajouté dans `exceptRoutes` du CSRF (`config/shield.ts`), sinon les requêtes de l'agent sont refusées ;
+- on réutilise :
+  - `list_upcoming_movies` → scope `upcoming` de `app/models/movie.ts`, la même règle que le rail « Prochainement » ;
+  - `list_my_followed_movies` → modèle `MovieFollow` (`alert_sent_at`) + relation `movie` ;
+  - `follow_movie` → charge le film, puis `movieFollowService.follow()` de `app/services/movie_follow_service.ts`. Même refus si déjà sorti, pas de doublon, et l'email de confirmation passe par le job `SendFollowConfirmation` dans la queue `mails`. Rien de neuf à écrire pour l'email.
+- test en local avec `node ace mcp:inspector`.
+
+**Sécurité**
+
+- savoir qui demande : aujourd'hui `config/auth.ts` n'a qu'un guard session (cookie du navigateur), un agent n'a pas de cookie. Il faut un guard par token :
+  - soit les access tokens de `@adonisjs/auth` : guard `access_tokens`, `DbAccessTokensProvider` sur `User`, une migration `auth_access_tokens`, et une page « mes tokens » à créer (l'utilisateur crée un token et le colle dans la config de son agent) ;
+  - soit OAuth avec `@adonisjs/sesame` (l'agent ouvre une page de login, l'utilisateur accepte), comme dans la démo [adonis-mcp-sesame](https://github.com/batosai/adonis-mcp-sesame) ;
+- l'utilisateur vient toujours de `auth.user`, jamais d'un paramètre `userId` : sinon l'agent pourrait suivre un film à la place de quelqu'un d'autre ;
+- on n'expose pas :
+  - `movies:sync --all` : un appel TMDB par film (142 en base), risque de limite de débit ;
+  - `movies:upcoming` : réécrit le catalogue. Ces deux-là, c'est le travail des planifs, pas d'un membre ;
+  - `notify:movie-releases` : envoie les alertes du jour à tous les abonnés, pas juste à l'utilisateur connecté. C'est la planif de 8h qui s'en occupe ;
+  - les emails ou les suivis des autres utilisateurs (données perso) ;
+  - toute suppression de film ou de compte ;
+- prompt injection : l'agent lit des textes qu'on ne contrôle pas (les synopsis viennent de TMDB). Un texte piégé pourrait lui demander une action → peu de tools, tous limités à l'utilisateur connecté.
+
+**Sources**
+
+- <https://modelcontextprotocol.io/> : intro et architecture (hôte, client, serveur) ;
+- <https://modelcontextprotocol.io/specification/2026-07-28/server> : tools / resources / prompts, qui contrôle quoi ;
+- <https://modelcontextprotocol.io/specification/2026-07-28/basic/transports> : stdio et Streamable HTTP ;
+- <https://github.com/batosai/adonis-mcp> et sa doc `docs/authentication.md` : installation, `router.mcp()`, CSRF, auth et Bouncer, transports, inspector ;
+- <https://github.com/batosai/adonis-mcp-sesame> : démo OAuth.

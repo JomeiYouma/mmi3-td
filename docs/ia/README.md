@@ -24,5 +24,6 @@ Un fichier par sous-agent : le prompt envoyé, les commandes lancées, le rappor
 | [09-etapes-9-10-alertes-de-sortie.md](09-etapes-9-10-alertes-de-sortie.md) | Étapes 9 et 10 : alertes de sortie + `notify:movie-releases` |
 | [09b-revue-readme-etapes-9-10.md](09b-revue-readme-etapes-9-10.md) | Revue du README, étapes 9 et 10 |
 | [10-bonus-erreurs-typescript.md](10-bonus-erreurs-typescript.md) | Bonus : les 2 erreurs TypeScript du projet de départ |
+| [11-serveurs-mcp.md](11-serveurs-mcp.md) | Pour aller plus loin : serveurs MCP, proposition et relecture |
 
-Ceux où une proposition a été corrigée : `06c` (date de sortie), et les revues `03b` à `09b` (phrases fausses ou trop rédigées dans le README, corrigées avant commit).
+Ceux où une proposition a été corrigée : `06c` (date de sortie), les revues `03b` à `09b` (phrases fausses ou trop rédigées dans le README, corrigées avant commit), et `11` (proposition MCP : 5 erreurs de fait corrigées avant insertion).
